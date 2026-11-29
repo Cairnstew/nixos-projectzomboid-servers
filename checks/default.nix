@@ -2272,6 +2272,14 @@ in
 
         grep -q 'PZPackWeb.id = "PZPackWebTest"' "$manifest" || fail "manifest has no self id"
         [ "$(grep -c '= true' "$manifest")" = 2 ] || fail "manifest does not list both pack mods"
+        grep -q 'PZPackWeb.hash = ' "$manifest" || fail "manifest has no pack hash"
+        grep -q 'PZPackWeb.java = {' "$manifest" || fail "manifest has no java table"
+        [ -f "$client/diagnostics.lua" ] || fail "no client diagnostics"
+        grep -q 'OnTick' "$client/diagnostics.lua" || fail "diagnostics has no stall watchdog"
+        grep -q 'getCore():ResetLua("default", "modsChanged")' "$client/prompt.lua" \
+          || fail "the prompt enables mods without applying them via ResetLua"
+        grep -q 'PZPackWeb.java\[id\]' "$client/prompt.lua" \
+          || fail "the prompt cannot tell Java mods apart for the restart notice"
         grep -q 'Events.OnServerStarted.Add(audit)' "$audit" \
           || fail "audit is not registered on OnServerStarted (dead on a dedicated server)"
         grep -q 'Events.OnGameStart.Add(audit)' "$audit" || fail "audit is not registered"
@@ -2306,6 +2314,7 @@ in
         grep -q '1 pack mod(s) missing: Beta' audit.log || fail "the audit did not name the missing mod"
         [ "$(grep -c 'pack mod(s) missing: Beta' audit.log)" = 1 ] \
           || fail "the audit logged twice when a host raised both events"
+        grep -q 'pack hash ' audit.log || fail "the audit did not log the pack hash"
 
         # ── Workshop links: resolved from an installed tree, never invented ──
         ws="$TMPDIR/ws"

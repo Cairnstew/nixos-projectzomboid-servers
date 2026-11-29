@@ -42,13 +42,43 @@ names them. See [Bundled in-repo mods](#bundled-in-repo-mods).
 | --- | --- |
 | List missing and disabled pack mods by Mod ID | Subscribe or download an item |
 | Open an item's Workshop page (`activateSteamOverlayToWorkshopItem`) | Enable a mod that is not downloaded |
-| Enable installed mods in `mods.txt` (`setModActive` + `saveModsFile`) | Apply that change without a restart |
-| Copy the missing list with Steam links to the clipboard | Add itself to a save's mod list |
+| Enable installed mods in `mods.txt` (`setModActive` + `saveModsFile`) | Load a newly enabled **Java** mod without a restart |
+| Apply the change in-session for Lua mods (`getCore():ResetLua("default", "modsChanged")`, deferred one frame) | Change the server's `Mods=` for a multiplayer join |
 
 `SteamWorkshop.SubscribeItem` and `DownloadItem` are Java-only; no Lua global
 reaches them. The one automatic download path is the in-game server-join flow,
 which the server's own `WorkshopItems=` already drives — so multiplayer clients
 are handled by the game, and this prompt is for single-player and local testing.
+
+Enabling is now the same two-step the Mods selector performs: `saveModsFile()`
+then `ResetLua("default", "modsChanged")` when `ActiveMods.requiresResetLua`
+says so (`ModSelectorModel:apply`). Java mods are the exception the prompt names
+explicitly — the game builds its class loader at boot and ZombieBuddy is a
+`-javaagent`, so those still need a restart. The manifest carries a `java` table
+generated from the installed tree (`media/java` or `javaJarFile=`), which is how
+the notice knows which case it is.
+
+## Logging for a failed join
+
+Both sides print one line with the same shape, so a stale connector is visible
+by diffing them:
+
+```
+server: [PZPackWeb] viewpoint: pack hash 4c9b73ac7425, 495 mod(s)
+client: [PZPackWeb] pack viewpoint hash 4c9b73ac7425, 495 mod(s), 24 with java
+```
+
+The client also keeps a stall watchdog (`client/PZPackWeb/diagnostics.lua`): any
+game-thread stall of 2.5 s or more prints
+
+```
+[PZPackWeb] stall 10.6s phase=ingame stalls=3 worst=15.1s/ingame
+```
+
+and leaving the server prints `[PZPackWeb] disconnect: phase=ingame stalls=3
+worst=15.1s/ingame`. That is what makes a bare `Connection disconnect` in the
+server log correlatable: the stall line, its length and the phase are in the
+client log at the same timestamp.
 
 The prompt shows once per distinct problem: the counts are stored in
 `~/Zomboid/Lua/pzpackweb_<pack>.cfg` when you close it, and again in memory per
