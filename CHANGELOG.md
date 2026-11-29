@@ -8,6 +8,18 @@ All notable changes to this project. Format follows
 
 ### Fixed
 
+- **The movement anticheat logs a violation instead of kicking on `viewpoint`.**
+  PZ leaves `AntiCheatSpeed` at 2 (kick) against a hard-coded 20-unit speed
+  threshold, while every other check the pack relaxed is 3 (log) or 4
+  (disabled). On 2026-11-29 it kicked a player inside a vehicle at 75 ms ping
+  with `PlayerPacketReliable: speed=38.152660 > limit=20.000000`: the check
+  compares a single packet's position delta, so a vehicle transition, a
+  `Pausing clients because saving is taking longer than 600ms` save pause or a
+  lagged packet burst samples as a multiple of the limit, and the kick costs the
+  ~6 minute world load. `defaultSettings` now sets `AntiCheatSpeed = 3` beside
+  `AntiCheatPlayer = 3`; `Hit`, `Permission`, `SafeHouse`, `XP` and `Checksum`
+  stay at their default kick.
+
 - **Filibuster Rhymes' open-bed trailer and truck beds stay listable in
   multiplayer.** `BaseVehicle.canAccessContainer` is Java but it calls the
   vehicle part's container `test` from Lua, and two unrelated defects break that

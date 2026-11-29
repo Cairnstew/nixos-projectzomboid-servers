@@ -1985,6 +1985,17 @@
     # CGNAT + ZeroTier). That check is a false positive on a link this slow, and
     # a kick costs a ~6 minute world load, so log the violation instead.
     AntiCheatPlayer = 3;
+    # Same treatment for the movement check, which PZ leaves at 2 (kick) against
+    # a hard-coded 20-unit speed threshold. On 2026-11-29 it kicked a player for
+    # `PlayerPacketReliable: speed=38.15 > limit=20` at 75 ms ping within seconds
+    # of entering a vehicle: the check compares one packet's position delta, so a
+    # vehicle transition, a save pause (`Pausing clients because saving is taking
+    # longer than 600ms`) or a lagged packet burst samples as multiples of the
+    # limit. The kick is indistinguishable from a genuine speed hack in the log,
+    # and it costs the ~6 minute world load, so keep the violation visible and
+    # let it log. `AntiCheatHit`/`Permission`/`SafeHouse`/`XP`/`Checksum` stay at
+    # their default kick so real abuse still has teeth.
+    AntiCheatSpeed = 3;
     # The public server-browser blurb (`PublicDescription=`, a real B42 key).
     # Kept on one line: PZ renders `<LINE>` as a break, and a listing reads
     # worse wrapped. ASCII only, so the .ini stays unambiguous.
