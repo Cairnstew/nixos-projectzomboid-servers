@@ -8,6 +8,28 @@ All notable changes to this project. Format follows
 
 ### Fixed
 
+- **The connector prompt names *why* a pack mod is not loaded instead of telling
+  you to enable it again.** `viewpoint`'s prompt called two enabled mods "not
+  enabled" after every restart: `ViewpointBloodFXAddon` pins
+  `versionMax=42.21.0` on game 42.22.2 and `WaterPipesNoCollision` declares
+  `require=Waterpipes` while the installed id is `waterpipes`, so Build 42's own
+  `Mod:isAvailable()` drops both from the active list no matter what
+  `mods.txt` says. The prompt now classifies with the game's own
+  `getModInfoByID`/`isAvailable` (the pair `MainScreen.getMissingMods` uses) into
+  *not installed*, *blocked by its own `mod.info`* and *not enabled*, and prints
+  the reason — including a `require=` that only differs in case. The server
+  audit uses the same three buckets, so an enabled-but-dropped mod is no longer
+  logged as "missing".
+
+- **`viewpoint` no longer declares `vac_vfe_patch`.** Item 2917021415 ships it
+  with a Build 41 layout only — `mod.info` at the mod root, no `42/` and no
+  `common/`. Build 42's `getAllModFoldersAux` registers a mod folder only when
+  `<version>/mod.info` or `common/mod.info` exists, so the game never listed or
+  loaded it; the only effect of the declaration was a permanent "missing mod"
+  prompt on every client and a Workshop subscription for nothing. `pz-pack-doctor`
+  now fails a pack that declares a root-only mod, so the layout cannot come back
+  silently.
+
 - **The movement anticheat logs a violation instead of kicking on `viewpoint`.**
   PZ leaves `AntiCheatSpeed` at 2 (kick) against a hard-coded 20-unit speed
   threshold, while every other check the pack relaxed is 3 (log) or 4

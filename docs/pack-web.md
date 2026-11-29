@@ -40,10 +40,11 @@ names them. See [Bundled in-repo mods](#bundled-in-repo-mods).
 
 | It can | It cannot |
 | --- | --- |
-| List missing and disabled pack mods by Mod ID | Subscribe or download an item |
+| List pack mods this game does not have at all | Subscribe or download an item |
 | Open an item's Workshop page (`activateSteamOverlayToWorkshopItem`) | Enable a mod that is not downloaded |
 | Enable installed mods in `mods.txt` (`setModActive` + `saveModsFile`) | Load a newly enabled **Java** mod without a restart |
 | Apply the change in-session for Lua mods (`getCore():ResetLua("default", "modsChanged")`, deferred one frame) | Change the server's `Mods=` for a multiplayer join |
+| Name the mod whose own `mod.info` makes this game refuse it, and why | Make that mod load |
 
 `SteamWorkshop.SubscribeItem` and `DownloadItem` are Java-only; no Lua global
 reaches them. The one automatic download path is the in-game server-join flow,
@@ -58,15 +59,45 @@ explicitly — the game builds its class loader at boot and ZombieBuddy is a
 generated from the installed tree (`media/java` or `javaJarFile=`), which is how
 the notice knows which case it is.
 
+### Three reasons a pack mod is not loaded
+
+The prompt used to have two buckets, and that was wrong for the middle one:
+
+| Status | Meaning | Fix |
+| --- | --- | --- |
+| not installed | `getModInfoByID(id)` is nil: no such mod on this machine. Also the state of a mod shipped in a **Build 41 layout only** — the engine registers `<version>/mod.info` or `common/mod.info`, never a root `mod.info` | download it (or the author repackages it) |
+| blocked | installed, but `Mod:isAvailable()` is false: a `versionMin=`/`versionMax=` that excludes this game, or a `require=` naming a mod that is not there | the mod author has to fix its `mod.info` |
+| not enabled | installed and available, but absent from the active list | the Enable button (`setModActive` + `saveModsFile`) |
+
+`isAvailable()` and `getModInfoByID` are the game's own lookups — the same pair
+`MainScreen.getMissingMods` uses — so the panel cannot disagree with the Mods
+screen. The block reason is read from the mod's own `mod.info` (`getRequire()`),
+including the case-mismatch case: a `require=Waterpipes` against an installed
+`waterpipes` is reported as *"needs `Waterpipes` but only `waterpipes` is
+installed"*, which is the actual upstream bug rather than a guess.
+
 ## Logging for a failed join
 
 Both sides print one line with the same shape, so a stale connector is visible
 by diffing them:
 
 ```
-server: [PZPackWeb] viewpoint: pack hash 4c9b73ac7425, 495 mod(s)
-client: [PZPackWeb] pack viewpoint hash 4c9b73ac7425, 495 mod(s), 24 with java
+server: [PZPackWeb] viewpoint: pack hash b279e18b309f, 494 mod(s)
+client: [PZPackWeb] pack viewpoint hash b279e18b309f, 494 mod(s), 24 with java
 ```
+
+When the pack is not complete, each side then says which kind of problem it is,
+so "still says not enabled after I enabled it" is answerable from the log:
+
+```
+client: [PZPackWeb] viewpoint: client 0 not installed, 2 blocked by their own mod.info, 0 not enabled
+client: [PZPackWeb] blocked ViewpointBloodFXAddon: its mod.info excludes game 42.22.2
+client: [PZPackWeb] blocked WaterPipesNoCollision: needs "Waterpipes" but only "waterpipes" is installed
+server: [PZPackWeb] viewpoint: 2 pack mod(s) blocked by their own mod.info: ...
+```
+
+The server line never calls a refused mod *missing*: it is in `Mods=` and on
+disk, and only the engine's own `mod.info` check drops it.
 
 The client also keeps a stall watchdog (`client/PZPackWeb/diagnostics.lua`): any
 game-thread stall of 2.5 s or more prints

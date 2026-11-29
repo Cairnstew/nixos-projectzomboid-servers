@@ -282,6 +282,20 @@ def scan(workshop_root, declared_item_ids, report):
 
         found = []
         for group in by_folder.values():
+            # Build 42's mod scan (ZomboidFileSystem.getAllModFoldersAux) keeps a
+            # mod folder only when `common/mod.info` or `<version>/mod.info`
+            # exists; the Build 41 root `mod.info` is never read. A root-only mod
+            # is therefore invisible to the game -- not disabled, absent -- and
+            # declaring it makes a pack that can never load.
+            if not any(
+                os.path.basename(root) == "common" or version_key(root) is not None for root in group
+            ):
+                report.error(
+                    f"{item_id}: {os.path.relpath(group[0], workshop_root)} keeps its mod.info only at "
+                    "the mod root (a Build 41 layout); Build 42 reads `<version>/mod.info` or "
+                    "`common/mod.info`, so the game never registers this mod"
+                )
+                continue
             info = None
             for root in [metadata_root(group)] + group:
                 info = parse_mod_info(root, item_id)

@@ -9,7 +9,8 @@
 #   * a generated manifest of the pack's Mod IDs;
 #   * a server-start audit that logs which pack mods are missing / extra;
 #   * a client prompt that names missing mods and opens their Workshop page,
-#     with a button to enable the ones that are installed but switched off.
+#     with a button to enable the ones that are installed but switched off, and
+#     which says when the game itself refuses a mod over its own mod.info.
 #
 # It does NOT copy, modify or redistribute any other mod's files. That is what
 # makes it publishable: the Workshop item is our own code and data only. A
@@ -479,7 +480,8 @@ local function audit()
     end
     done = true
     local active = state.toSet(getActivatedMods and getActivatedMods() or nil)
-    local missing, extra = state.diff(PZPackWeb.mods, active, PZPackWeb.id)
+    local missing, refused, inactive = state.classify(PZPackWeb.mods, active, PZPackWeb.id)
+    local _notActive, extra = state.diff(PZPackWeb.mods, active, PZPackWeb.id)
 
     -- Always on the same line shape as the client's `pack ... hash ...` line, so
     -- "is the connector stale on my machine?" is a diff of two log lines.
@@ -488,14 +490,33 @@ local function audit()
         PZPackWeb.pack, tostring(PZPackWeb.hash), PZPackWeb.count
     ))
 
-    if #missing == 0 and #extra == 0 then
+    if #missing == 0 and #refused == 0 and #inactive == 0 and #extra == 0 then
         print(string.format("[PZPackWeb] %s: all %d pack mods active", PZPackWeb.pack, PZPackWeb.count))
         return
     end
     if #missing > 0 then
         print(string.format(
-            "[PZPackWeb] %s: %d pack mod(s) missing: %s",
+            "[PZPackWeb] %s: %d pack mod(s) not installed: %s",
             PZPackWeb.pack, #missing, summarize(missing, 25)
+        ))
+    end
+    if #refused > 0 then
+        -- The mod is in Mods= and on disk; the engine drops it on its own
+        -- mod.info. Naming the reason is the whole value of this line: "missing"
+        -- sent the pack owner looking for a download that already exists.
+        local parts = {}
+        for i = 1, math.min(#refused, 10) do
+            parts[#parts + 1] = string.format("%s (%s)", refused[i], state.reason(refused[i]))
+        end
+        print(string.format(
+            "[PZPackWeb] %s: %d pack mod(s) blocked by their own mod.info: %s",
+            PZPackWeb.pack, #refused, table.concat(parts, "; ")
+        ))
+    end
+    if #inactive > 0 then
+        print(string.format(
+            "[PZPackWeb] %s: %d pack mod(s) installed but not in Mods=: %s",
+            PZPackWeb.pack, #inactive, summarize(inactive, 25)
         ))
     end
     if #extra > 0 then
@@ -545,9 +566,29 @@ function state.toSet(list)
     return set
 end
 
+-- The Mod object for an id, or nil when this game has no such mod.
+--
+-- getModInfoByID is the lookup PZ itself uses to answer "do I have this mod?"
+-- (MainScreen.getMissingMods), so it agrees with the Mods screen. It is also
+-- the only honest answer for a mod whose `mod.info` Build 42 cannot read: the
+-- engine registers `<version>/mod.info` or `common/mod.info`, and a Build 41
+-- root `mod.info` alone is invisible, so the mod is not merely disabled.
+function state.info(id)
+    if not getModInfoByID then
+        return nil
+    end
+    local ok, info = pcall(getModInfoByID, id)
+    if ok then
+        return info
+    end
+    return nil
+end
+
 -- Every mod folder the game can see, active or not. getActivatedMods() answers
 -- only the active list, so it cannot tell "installed but switched off" from
--- "not installed at all".
+-- "not installed at all". Kept for the case-insensitive hint in `reason`: the
+-- engine's id lookup is case-sensitive, so `Waterpipes` is a different mod
+-- from `waterpipes`.
 function state.installedSet()
     local set = {}
     if not getModDirectoryTable or not getModInfo then
@@ -561,6 +602,64 @@ function state.installedSet()
         end
     end
     return set
+end
+
+-- "missing": this game has no such mod. "refused": the mod is installed but its
+-- own mod.info rules it out on this game -- a versionMin/versionMax that
+-- excludes it, or a require= naming a mod that is not there. `isAvailable` is
+-- the game's own predicate (ChooseGameInfo.Mod), so a "refused" mod is dropped
+-- from the active list no matter what the profile says.
+function state.status(id)
+    local info = state.info(id)
+    if not info then
+        return "missing"
+    end
+    local ok, available = pcall(function()
+        return info:isAvailable()
+    end)
+    if ok and available == false then
+        return "refused"
+    end
+    return "ok"
+end
+
+-- Why this game will not load an installed mod, read from its own mod.info.
+-- `isAvailable()` is false for two reasons, and naming the right one is the
+-- difference between "ask the author to bump versionMax" and "the require= has
+-- the wrong case".
+function state.reason(id)
+    local info = state.info(id)
+    if not info then
+        return "not installed"
+    end
+    local why = {}
+    local ok, required = pcall(function()
+        return info:getRequire()
+    end)
+    if ok and required and required.size and required.get then
+        local installed = state.installedSet()
+        for i = 0, required:size() - 1 do
+            local dep = required:get(i)
+            if dep and dep ~= "" and state.status(dep) == "missing" then
+                local twin = nil
+                for seen in pairs(installed) do
+                    if seen:lower() == dep:lower() then
+                        twin = seen
+                    end
+                end
+                if twin then
+                    why[#why + 1] = string.format("needs %q but only %q is installed", dep, twin)
+                else
+                    why[#why + 1] = string.format("needs %q, which is not installed", dep)
+                end
+            end
+        end
+    end
+    if #why == 0 then
+        why[1] = string.format("its mod.info excludes game %s",
+            tostring(getGameVersion and getGameVersion() or "this one"))
+    end
+    return table.concat(why, "; ")
 end
 
 -- Server view: manifest entries that are not active, and active mods the pack
@@ -583,29 +682,36 @@ function state.diff(manifest, active, selfId)
     return missing, extra
 end
 
--- Client view: mods the player does not have at all, and mods they have but
--- have not enabled. Both leave the pack incomplete; only the first needs a
--- download, so the prompt treats them differently.
-function state.classify(manifest, active, installed, selfId)
-    local missing, inactive = {}, {}
+-- Client view: mods this game does not have, mods it refuses to load, and mods
+-- it could load but the profile has switched off. Only the last group is fixed
+-- by enabling, so the prompt must not offer that for the others.
+function state.classify(manifest, active, selfId)
+    local missing, refused, inactive = {}, {}, {}
     for id in pairs(manifest) do
-        if id ~= selfId then
-            if not installed[id] then
+        -- An active mod is loaded, so it is installed and available by
+        -- definition; asking about it again can only produce a false negative
+        -- (and 500 pointless lookups at boot).
+        if id ~= selfId and not active[id] then
+            local status = state.status(id)
+            if status == "missing" then
                 missing[#missing + 1] = id
-            elseif not active[id] then
+            elseif status == "refused" then
+                refused[#refused + 1] = id
+            else
                 inactive[#inactive + 1] = id
             end
         end
     end
     table.sort(missing)
+    table.sort(refused)
     table.sort(inactive)
-    return missing, inactive
+    return missing, refused, inactive
 end
 
 -- Changes when the incomplete set changes, so the prompt nags once per distinct
 -- problem instead of on every launch.
-function state.signature(missing, inactive)
-    return string.format("%d:%d", #missing, #inactive)
+function state.signature(missing, refused, inactive)
+    return string.format("%d:%d:%d", #(missing or {}), #(refused or {}), #(inactive or {}))
 end
 """
 
@@ -740,11 +846,12 @@ end
 PZPackWeb.prompt = ISPanel:derive("PZPackWebPrompt")
 local Prompt = PZPackWeb.prompt
 
-function Prompt:new(x, y, width, height, missing, inactive, links)
+function Prompt:new(x, y, width, height, missing, refused, inactive, links)
     local o = ISPanel:new(x, y, width, height)
     setmetatable(o, self)
     self.__index = self
     o.missing = missing
+    o.refused = refused
     o.inactive = inactive
     o.links = links
     o.backgroundColor = { r = 0.05, g = 0.05, b = 0.05, a = 0.94 }
@@ -752,14 +859,19 @@ function Prompt:new(x, y, width, height, missing, inactive, links)
     return o
 end
 
-local function row_text(id, installed, linked)
-    if installed then
+-- One row per problem, and the row must say which problem it is: "not enabled"
+-- on a mod the profile already enables is what made this panel lie.
+local function row_text(id, status, reason, linked)
+    if status == "inactive" then
         return id .. "   [installed, not enabled]"
     end
-    if linked then
-        return id .. "   [missing]"
+    if status == "refused" then
+        return id .. "   [blocked: " .. (reason or "its own mod.info") .. "]"
     end
-    return id .. "   [missing, no Workshop link]"
+    if linked then
+        return id .. "   [not installed]"
+    end
+    return id .. "   [not installed, no Workshop link]"
 end
 
 function Prompt:createChildren()
@@ -774,10 +886,16 @@ function Prompt:createChildren()
     self.list.itemheight = math.floor(getTextManager():getFontHeight(UIFont.Small) + 6)
     self.list.drawBorder = true
     for _, id in ipairs(self.missing) do
-        self.list:addItem(row_text(id, false, self.links[id] ~= nil), { id = id, installed = false })
+        self.list:addItem(row_text(id, "missing", nil, self.links[id] ~= nil),
+            { id = id, status = "missing" })
+    end
+    for _, id in ipairs(self.refused) do
+        self.list:addItem(row_text(id, "refused", state.reason(id), self.links[id] ~= nil),
+            { id = id, status = "refused" })
     end
     for _, id in ipairs(self.inactive) do
-        self.list:addItem(row_text(id, true, self.links[id] ~= nil), { id = id, installed = true })
+        self.list:addItem(row_text(id, "inactive", nil, self.links[id] ~= nil),
+            { id = id, status = "inactive" })
     end
     if #self.list.items > 0 then
         self.list.selected = 1
@@ -816,10 +934,9 @@ function Prompt:prerender()
     ISPanel.prerender(self)
     self:drawTextCentre("PZ Pack Web - " .. (PZPackWeb.pack or "pack"),
         self.width / 2, 12, 1, 1, 1, 1, UIFont.Large)
-    local line = string.format("%d of %d pack mods missing", #self.missing, PZPackWeb.count or 0)
-    if #self.inactive > 0 then
-        line = line .. string.format(", %d installed but not enabled", #self.inactive)
-    end
+    local line = string.format("%d of %d pack mods incomplete: %d not installed, %d blocked, %d not enabled",
+        #self.missing + #self.refused + #self.inactive, PZPackWeb.count or 0,
+        #self.missing, #self.refused, #self.inactive)
     self:drawTextCentre(line, self.width / 2, 34, 0.85, 0.85, 0.85, 1, UIFont.Small)
     if self.notice then
         self:drawTextCentre(self.notice, self.width / 2, self.height - 68, 0.6, 0.9, 0.6, 1, UIFont.Small)
@@ -850,12 +967,12 @@ end
 
 function Prompt:onEnable()
     local count, java = enable_installed(self.inactive)
-    write_signature(state.signature(self.missing, {}))
+    write_signature(state.signature(self.missing, self.refused, {}))
     self:setVisible(false)
     self:removeFromUIManager()
     print(string.format(
-        "[PZPackWeb] enabled %d mod(s), %d with java; missing %d, inactive %d",
-        count, java, #self.missing, #self.inactive
+        "[PZPackWeb] enabled %d mod(s), %d with java; missing %d, blocked %d, still disabled %d",
+        count, java, #self.missing, #self.refused, #self.inactive
     ))
     local text
     if count == 0 then
@@ -890,12 +1007,15 @@ function Prompt:onCopy()
             lines[#lines + 1] = id
         end
     end
+    for _, id in ipairs(self.refused) do
+        lines[#lines + 1] = string.format("%s (blocked: %s)", id, tostring(state.reason(id)))
+    end
     Clipboard.setClipboard(table.concat(lines, "\n"))
-    self.notice = "Copied " .. #self.missing .. " mod(s) to the clipboard"
+    self.notice = "Copied " .. (#self.missing + #self.refused) .. " mod(s) to the clipboard"
 end
 
 function Prompt:onClose()
-    write_signature(state.signature(self.missing, self.inactive))
+    write_signature(state.signature(self.missing, self.refused, self.inactive))
     self:setVisible(false)
     self:removeFromUIManager()
 end
@@ -914,17 +1034,21 @@ local function check()
         return
     end
     local active = state.toSet(getActivatedMods and getActivatedMods() or nil)
-    local installed = state.installedSet()
-    local missing, inactive = state.classify(PZPackWeb.mods, active, installed, PZPackWeb.id)
-    local sig = state.signature(missing, inactive)
+    local missing, refused, inactive = state.classify(PZPackWeb.mods, active, PZPackWeb.id)
+    local sig = state.signature(missing, refused, inactive)
     if sig ~= logged_signature then
         print(string.format(
-            "[PZPackWeb] %s: client %d pack mod(s) missing, %d installed but not enabled",
-            PZPackWeb.pack or "pack", #missing, #inactive
+            "[PZPackWeb] %s: client %d not installed, %d blocked by their own mod.info, %d not enabled",
+            PZPackWeb.pack or "pack", #missing, #refused, #inactive
         ))
+        -- The reason line is the answer to "it says this again after I enabled
+        -- it": a blocked mod is dropped by the engine, not by the profile.
+        for _, id in ipairs(refused) do
+            print(string.format("[PZPackWeb] blocked %s: %s", id, state.reason(id)))
+        end
         logged_signature = sig
     end
-    if #missing == 0 and #inactive == 0 then
+    if #missing == 0 and #refused == 0 and #inactive == 0 then
         return
     end
     -- Once per distinct problem per session, and once per dismissal across
@@ -936,7 +1060,7 @@ local function check()
     local h = math.min(620, getCore():getScreenHeight() - 80)
     local panel = Prompt:new((getCore():getScreenWidth() - w) / 2,
         (getCore():getScreenHeight() - h) / 2, w, h,
-        missing, inactive, PZPackWeb.workshop or {})
+        missing, refused, inactive, PZPackWeb.workshop or {})
     panel:initialise()
     panel:addToUIManager()
     panel:bringToTop()

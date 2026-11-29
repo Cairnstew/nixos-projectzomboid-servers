@@ -766,6 +766,17 @@ in
         require=Beta
         EOF
 
+        # The failure this pair of fixtures exists for: a Build 41 mod.info
+        # *alone*. Build 42 registers `<version>/mod.info` or `common/mod.info`,
+        # so the game never sees RootOnly (viewpoint's vac_vfe_patch, item
+        # 2917021415, shipped exactly this way and was invisible on 42.22.2).
+        mkdir -p $out/999/mods/RootOnly/media/lua/shared
+        cat > $out/999/mods/RootOnly/mod.info <<'EOF'
+        name=Root Only
+        id=RootOnly
+        EOF
+        touch $out/999/mods/RootOnly/media/lua/shared/rootonly.lua
+
         # A directory that is installed but is not a mod at all.
         mkdir -p $out/444/readme
         touch $out/444/readme/README.txt
@@ -935,6 +946,25 @@ in
             defaultSettings = { };
             defaultSandbox = { };
           };
+          root-only = {
+            description = "a mod.info that only exists at the mod root";
+            workshopMods = [
+              {
+                id = "222";
+                title = "Beta";
+              }
+              {
+                id = "999";
+                title = "Root Only";
+              }
+            ];
+            mods = [
+              "Beta"
+              "RootOnly"
+            ];
+            defaultSettings = { };
+            defaultSandbox = { };
+          };
         }
       );
     in
@@ -1019,6 +1049,11 @@ in
         assert d["errors"] == [], d["errors"]
         assert d["warnings"] == [], d["warnings"]
         PY
+
+        # A mod.info at the mod root alone is a Build 41 layout: Build 42 never
+        # reads it, so the mod is absent from the game's mod list.
+        doctor --pack root-only > /dev/null 2> err && fail "a Build 41 root-only mod.info passed"
+        grep -q 'never registers' err || fail "the root-only layout failure was not explained"
 
         echo "pack doctor ok: clean pack passes (including B42 common/version layout and 42/-only metadata); empty mods, unprovided ids, missing items, missing mod.info, incompatible pairs and duplicate ids fail; warnings and load-order drift are reported"
         touch "$out"
@@ -2304,6 +2339,8 @@ in
             local t = { "Alpha" }
             return { size = function() return #t end, get = function(_, i) return t[i + 1] end }
           end
+          getModInfoByID = function() return nil end
+          getGameVersion = function() return "42.22.2" end
           dofile("shared/PZPackWeb/manifest.lua")
           dofile("server/PZPackWeb/audit.lua")
           assert(type(server_handler) == "function", "the audit did not register OnServerStarted")
@@ -2311,10 +2348,39 @@ in
           server_handler()
           game_handler()
         ' ) > audit.log 2>&1 || { cat audit.log; fail "the audit raised a Lua error"; }
-        grep -q '1 pack mod(s) missing: Beta' audit.log || fail "the audit did not name the missing mod"
-        [ "$(grep -c 'pack mod(s) missing: Beta' audit.log)" = 1 ] \
+        grep -q '1 pack mod(s) not installed: Beta' audit.log || fail "the audit did not name the mod that is not installed"
+        [ "$(grep -c 'pack mod(s) not installed: Beta' audit.log)" = 1 ] \
           || fail "the audit logged twice when a host raised both events"
         grep -q 'pack hash ' audit.log || fail "the audit did not log the pack hash"
+
+        # A mod that is enabled in Mods= but refused by its own mod.info is NOT
+        # "missing": the old wording sent the pack owner looking for a download
+        # that was already on disk (viewpoint's ViewpointBloodFXAddon and
+        # WaterPipesNoCollision, 42.22.2).
+        ( cd "$item/Contents/mods/PZPackWebTest/42/media/lua" && lua -e '
+          package.path = "shared/?.lua;" .. package.path
+          local server_handler, game_handler
+          Events = {
+            OnServerStarted = { Add = function(f) server_handler = f end },
+            OnGameStart = { Add = function(f) game_handler = f end },
+          }
+          isServer = function() return true end
+          getActivatedMods = function()
+            local t = { "Alpha" }
+            return { size = function() return #t end, get = function(_, i) return t[i + 1] end }
+          end
+          function getModInfoByID(id)
+            if id ~= "Beta" then return nil end
+            return { isAvailable = function() return false end,
+                     getRequire = function() return { size = function() return 0 end } end }
+          end
+          getGameVersion = function() return "42.22.2" end
+          dofile("shared/PZPackWeb/manifest.lua")
+          dofile("server/PZPackWeb/audit.lua")
+          server_handler()
+        ' ) > audit-blocked.log 2>&1 || { cat audit-blocked.log; fail "the audit raised a Lua error on a refused mod"; }
+        grep -q '1 pack mod(s) blocked by their own mod.info: Beta (its mod.info excludes game 42.22.2)' audit-blocked.log \
+          || { cat audit-blocked.log; fail "the audit did not explain a refused mod"; }
 
         # ── Workshop links: resolved from an installed tree, never invented ──
         ws="$TMPDIR/ws"
@@ -2475,23 +2541,45 @@ in
 
         # ── state.lua is the only logic, so it gets a real unit test ──
         ( cd "$item/Contents/mods/PZPackWebTest/42/media/lua" && lua -e '
-          function getModDirectoryTable() return { "a", "b" } end
-          function getModInfo(d)
-            if d == "a" then return { getId = function() return "Alpha" end } end
-            return { getId = function() return "Beta" end }
+          local AVAILABLE = {
+            getId = function(self) return self.id end,
+            isAvailable = function() return true end,
+            getRequire = function() return { size = function() return 0 end } end,
+          }
+          function getModInfoByID(id)
+            if id == "Alpha" or id == "Beta" then
+              return { id = id, getId = AVAILABLE.getId, isAvailable = AVAILABLE.isAvailable,
+                       getRequire = AVAILABLE.getRequire }
+            end
+            if id == "Broken" then
+              return { id = id, getId = AVAILABLE.getId, isAvailable = function() return false end,
+                       getRequire = function()
+                         local req = { "Absent" }
+                         return { size = function() return #req end,
+                                  get = function(_, i) return req[i + 1] end }
+                       end }
+            end
+            return nil
           end
+          getGameVersion = function() return "42.22.2" end
+          function getModDirectoryTable() return { "a" } end
+          function getModInfo() return { getId = function() return "Absent" end } end
           dofile("shared/PZPackWeb/state.lua")
           local s = PZPackWeb.state
-          local manifest = { Alpha = true, Beta = true, Gamma = true }
+          local manifest = { Alpha = true, Beta = true, Gamma = true, Broken = true }
           local active = s.toSet({ "Alpha" })
-          local installed = s.installedSet()
-          local missing, inactive = s.classify(manifest, active, installed, "Self")
-          assert(#missing == 1 and missing[1] == "Gamma", "classify: Gamma should be missing")
-          assert(#inactive == 1 and inactive[1] == "Beta", "classify: Beta should be inactive")
+          local missing, refused, inactive = s.classify(manifest, active, "Self")
+          assert(#missing == 1 and missing[1] == "Gamma", "classify: Gamma is not installed")
+          assert(#refused == 1 and refused[1] == "Broken", "classify: Broken is refused by its own mod.info")
+          assert(#inactive == 1 and inactive[1] == "Beta", "classify: Beta is installed but disabled")
+          assert(s.status("Gamma") == "missing", "status: Gamma")
+          assert(s.status("Broken") == "refused", "status: Broken")
+          assert(s.status("Alpha") == "ok", "status: Alpha")
+          assert(s.reason("Broken"):find("Absent", 1, true), "reason does not name the missing require")
+          assert(s.signature(missing, refused, inactive) == "1:1:1", "signature is not stable")
           local diffMissing, extra = s.diff(manifest, active, "Self")
-          assert(#diffMissing == 2, "diff: Beta and Gamma are not active")
+          assert(#diffMissing == 3, "diff: Beta, Gamma and Broken are not active")
           assert(#extra == 0, "diff: nothing is outside the pack")
-          assert(s.signature(missing, inactive) == "1:1", "signature is not stable")
           assert(s.toSet({ "X", "Y" }).Y, "toSet does not accept a plain array")
         ' ) > state.log 2>&1 || { cat state.log; fail "state.lua unit test failed"; }
 
@@ -2565,6 +2653,12 @@ in
             local t = active_ids
             return { size = function() return #t end, get = function(_, i) return t[i + 1] end }
         end
+        function getModInfoByID(id)
+            if id ~= "Alpha" and id ~= "Beta" then return nil end
+            return { isAvailable = function() return true end,
+                     getRequire = function() return { size = function() return 0 end } end }
+        end
+        getGameVersion = function() return "42.22.2" end
         getModDirectoryTable = function() return { "a", "b" } end
         getModInfo = function(d)
             if d == "a" then return { getId = function() return "Alpha" end } end
@@ -2586,12 +2680,12 @@ in
         assert(shown == 1, "the panel nagged again for the same problem")
 
         PZPackWeb.prompt.onEnable({
-            inactive = { "Beta" }, missing = {}, links = {},
+            inactive = { "Beta" }, missing = {}, refused = {}, links = {},
             setVisible = function() end, removeFromUIManager = function() end,
         })
         assert(activated["Beta"] == true, "onEnable did not activate the installed mod")
         assert(save_calls == 1, "onEnable did not save mods.txt")
-        assert(saved["pzpackweb_test.cfg"] == "0:0", "onEnable did not record the dismissal")
+        assert(saved["pzpackweb_test.cfg"] == "0:0:0", "onEnable did not record the dismissal")
 
         -- A complete pack shows nothing.
         shown = 0

@@ -1584,7 +1584,12 @@
     "weapongunsmith"
     "weapongunsmith_VFE"
     "vac"
-    "vac_vfe_patch"
+    # NOT "vac_vfe_patch": item 2917021415 ships it in a Build 41 layout only
+    # (mod.info at the mod root, no 42/ and no common/), and Build 42 registers a
+    # mod only from `<version>/mod.info` or `common/mod.info`. The game never
+    # lists or loads it, so listing it meant a permanent "missing mod" prompt on
+    # every client plus a Workshop subscription for nothing. Re-add it if the
+    # author repackages; pz-pack-doctor now rejects a declared root-only mod.
     "RangedMaintenance"
 
     # ── Weapon progression / training ──────────────────────────────────────
