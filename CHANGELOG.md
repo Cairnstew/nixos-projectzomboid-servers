@@ -8,6 +8,15 @@ All notable changes to this project. Format follows
 
 ### Fixed
 
+- **The connector logs a connection state change, so a hard link loss is
+  visible.** `diagnostics.lua` printed its summary from `Events.OnDisconnect`,
+  which a lost UDP link never raises: on 2026-11-29 18:35 the server logged
+  `Connection disconnect` 43 s after `fully connected` and the client logged
+  nothing at all. It now also listens to `Events.OnConnectionStateChanged` — the
+  event vanilla's `ConnectToServer` uses — and prints the state, the reason
+  string and the phase/stall summary (`connection Disconnected: connection-lost
+  (phase=ingame ...)`).
+
 - **The connector prompt names *why* a pack mod is not loaded instead of telling
   you to enable it again.** `viewpoint`'s prompt called two enabled mods "not
   enabled" after every restart: `ViewpointBloodFXAddon` pins

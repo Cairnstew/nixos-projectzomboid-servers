@@ -107,9 +107,18 @@ game-thread stall of 2.5 s or more prints
 ```
 
 and leaving the server prints `[PZPackWeb] disconnect: phase=ingame stalls=3
-worst=15.1s/ingame`. That is what makes a bare `Connection disconnect` in the
-server log correlatable: the stall line, its length and the phase are in the
-client log at the same timestamp.
+worst=15.1s/ingame`. A hard loss of the UDP link does not raise `OnDisconnect`
+at all, so `diagnostics.lua` also logs every connection state change, with the
+reason the game reports:
+
+```
+[PZPackWeb] connection Disconnected: connection-lost (phase=ingame stalls=3 worst=15.1s/ingame)
+```
+
+That is what makes a bare `Connection disconnect` in the server log correlatable:
+the state line, its reason, the phase and the worst stall are in the client log
+at the same timestamp. Note the clock: the desktop is GMT and the server is CST,
+so the same event is 18:35 on the client and 12:35 in the server log.
 
 The prompt shows once per distinct problem: the counts are stored in
 `~/Zomboid/Lua/pzpackweb_<pack>.cfg` when you close it, and again in memory per
