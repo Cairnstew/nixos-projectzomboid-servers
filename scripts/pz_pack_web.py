@@ -1099,7 +1099,9 @@ local STALL_MS = 2500
 
 local phase = "boot"
 local lastMs = getTimestampMs()
+local lastPhase = "boot"
 local stalls = 0
+local waits = 0
 local worstMs = 0
 local worstPhase = "boot"
 local saidHello = false
@@ -1112,9 +1114,13 @@ local function javaCount()
     return n
 end
 
+-- `stalls` counts gaps that STARTED in game (a real freeze). `waits` counts
+-- gaps that started earlier: the login queue and world load run with no Lua
+-- ticks at all, and calling those "stalls" is what made the 2026-11-30 join log
+-- a 197.6 s in-game freeze when the client was simply loading for 100 s.
 local function summary()
-    return string.format("phase=%s stalls=%d worst=%.1fs/%s",
-        phase, stalls, worstMs / 1000, worstPhase)
+    return string.format("phase=%s stalls=%d waits=%d worst=%.1fs/%s",
+        phase, stalls, waits, worstMs / 1000, worstPhase)
 end
 
 -- Same shape as the server audit's line, so the two can be diffed: a connector
@@ -1161,19 +1167,29 @@ Events.OnConnectionStateChanged.Add(function(state, message)
     end
 end)
 
--- One subtraction per frame. A stall is reported once, after it ends, because
--- during it no Lua runs at all.
+-- One subtraction per tick. A gap is reported once, after it ends, because
+-- during it no Lua runs at all. Which kind it is depends on where it started:
+-- a gap that began in game is a freeze the server can time out, a gap that
+-- began earlier is the connect/load path where ticks are not scheduled.
 Events.OnTick.Add(function()
     local now = getTimestampMs()
     local dt = now - lastMs
+    local from = lastPhase
     lastMs = now
-    if dt >= STALL_MS then
+    lastPhase = phase
+    if dt < STALL_MS then
+        return
+    end
+    if from == "ingame" then
         stalls = stalls + 1
         if dt > worstMs then
             worstMs = dt
             worstPhase = phase
         end
         print(string.format("%s stall %.1fs %s", LOG, dt / 1000, summary()))
+    else
+        waits = waits + 1
+        print(string.format("%s wait %.1fs %s -> %s", LOG, dt / 1000, from, phase))
     end
 end)
 """

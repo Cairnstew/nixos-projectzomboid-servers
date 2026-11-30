@@ -99,20 +99,25 @@ server: [PZPackWeb] viewpoint: 2 pack mod(s) blocked by their own mod.info: ...
 The server line never calls a refused mod *missing*: it is in `Mods=` and on
 disk, and only the engine's own `mod.info` check drops it.
 
-The client also keeps a stall watchdog (`client/PZPackWeb/diagnostics.lua`): any
-game-thread stall of 2.5 s or more prints
+The client also keeps a stall watchdog (`client/PZPackWeb/diagnostics.lua`). It
+separates two kinds of tick gap, because they do not mean the same thing:
+
+- a gap that **started in game** is a freeze — the server can time the
+  connection out during it:
+  `[PZPackWeb] stall 10.6s phase=ingame stalls=3 waits=0 worst=15.1s/ingame`
+- a gap that started earlier is the connect/load path, where the login queue and
+  the world load run with **no Lua ticks at all**:
+  `[PZPackWeb] wait 197.6s menu -> ingame`
+
+Reporting the second kind as a stall is what made the 2026-11-30 join log claim
+a 197.6 s in-game freeze when the client had merely taken 100 s to load.
+
+Leaving the server prints `[PZPackWeb] disconnect: ...`. A hard loss of the UDP
+link does not raise `OnDisconnect` at all, so `diagnostics.lua` also logs every
+connection state change, with the reason the game reports:
 
 ```
-[PZPackWeb] stall 10.6s phase=ingame stalls=3 worst=15.1s/ingame
-```
-
-and leaving the server prints `[PZPackWeb] disconnect: phase=ingame stalls=3
-worst=15.1s/ingame`. A hard loss of the UDP link does not raise `OnDisconnect`
-at all, so `diagnostics.lua` also logs every connection state change, with the
-reason the game reports:
-
-```
-[PZPackWeb] connection Disconnected: connection-lost (phase=ingame stalls=3 worst=15.1s/ingame)
+[PZPackWeb] connection Disconnected: connection-lost (phase=ingame stalls=0 waits=1 worst=0.0s/boot)
 ```
 
 That is what makes a bare `Connection disconnect` in the server log correlatable:

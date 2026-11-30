@@ -2313,6 +2313,8 @@ in
         grep -q 'OnTick' "$client/diagnostics.lua" || fail "diagnostics has no stall watchdog"
         grep -q 'OnConnectionStateChanged' "$client/diagnostics.lua" \
           || fail "diagnostics cannot see a hard link loss (OnDisconnect does not fire)"
+        grep -q 'from == "ingame"' "$client/diagnostics.lua" \
+          || fail "diagnostics counts the connect/load wait as an in-game stall"
         grep -q 'getCore():ResetLua("default", "modsChanged")' "$client/prompt.lua" \
           || fail "the prompt enables mods without applying them via ResetLua"
         grep -q 'PZPackWeb.java\[id\]' "$client/prompt.lua" \

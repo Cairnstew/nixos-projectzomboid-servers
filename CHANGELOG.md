@@ -15,7 +15,11 @@ All notable changes to this project. Format follows
   nothing at all. It now also listens to `Events.OnConnectionStateChanged` — the
   event vanilla's `ConnectToServer` uses — and prints the state, the reason
   string and the phase/stall summary (`connection Disconnected: connection-lost
-  (phase=ingame ...)`).
+  (phase=ingame ...)`). It separates a **wait** — a tick gap that started in the
+  menu/connect phase, because the login queue and world load run with no Lua
+  ticks at all — from a **stall**, a gap that started in game. Counting waits as
+  stalls made the 2026-11-30 join log claim a 197.6 s in-game freeze when the
+  client had merely taken 100 s to load.
 
 - **The connector prompt names *why* a pack mod is not loaded instead of telling
   you to enable it again.** `viewpoint`'s prompt called two enabled mods "not
