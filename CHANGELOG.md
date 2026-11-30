@@ -144,6 +144,23 @@ All notable changes to this project. Format follows
   sets in the craft menu) and must be retired together with the world, not
   before it.
 
+### Changed
+
+- **`viewpoint` caps A-Life's outpost build work per round
+  (`ALife.Outposts_BuildBudget` 100 → 30).** Outpost construction waits while
+  the nearest player is beyond `Outposts_BuildRadius`, so an empty server holds
+  every pending site and a connect releases that backlog at once: on 2026-11-30
+  00:26:21 CST, 5 s after the player reached `fully connected`, one round cost
+  302 ms (`[ALIFE-PERF] tick=305ms slowest=outposts:302ms`), 55 hitches were
+  attributed to outposts in the next 60 s, and the quality tier cascaded
+  Ultra → High → Medium → Low → Minimal inside 30 s — while the joining client
+  was still loading its 100 s world entry and was dropped 68 s after
+  `fully connected`. The same total work now runs in slices ~3x smaller, so
+  construction needs more rounds and nothing about the world changes. The mod's
+  own `ALife.Perf_Mode` (Lighter/Performance) would go further but also caps
+  outpost sites at 6/4 and travelling crews, so it stays off until a smaller
+  build slice proves not to be enough. `ALife` joins `sandboxNamespaces`.
+
 ### Added
 
 - **Artel Manufactory replaces four pack systems in `viewpoint`.**

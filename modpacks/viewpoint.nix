@@ -2026,7 +2026,14 @@
   # booleans); see the pin below.
   # Artel Manufactory declares `Artel.*` (35 options, one toggle per content
   # group plus loot/speed knobs); only its steam generator is pinned.
-  sandboxNamespaces = [ "AutoAll" "AreaTasks" "SkillJournal" "FunctionalCarLift" "Artel" ];
+  sandboxNamespaces = [
+    "AutoAll"
+    "AreaTasks"
+    "SkillJournal"
+    "FunctionalCarLift"
+    "Artel"
+    "ALife"
+  ];
 
   # -1 = leave the player's Mod Options choice, 0 = force off for everyone,
   # 1 = force on. One owner per niche: Rip All Clothing owns ripping (it covers
@@ -2091,5 +2098,25 @@
     # the driver door) and `RequirePower` (true) stay at the mod's own defaults.
     "FunctionalCarLift.ConvertVanilla" = true;
     "FunctionalCarLift.RevertVanilla" = false;
+
+    # Project A-Life: cap the builder's work per round. Construction is gated on
+    # player proximity (`buildSite` waits while the nearest player is beyond
+    # Outposts_BuildRadius), so an empty server holds every pending site and a
+    # connect releases that backlog at once: on 2026-11-30 00:26:21 CST,5 s
+    # after the player reached `fully connected`, one round cost 302 ms -
+    # `[ALIFE-PERF] tick=305ms slowest=outposts:302ms`, 55 hitches attributed
+    # to outposts in the next 60 s, and the quality tier cascading
+    # Ultra -> High -> Medium -> Low -> Minimal inside 30 s. The server has to
+    # keep servicing RakNet while the joining client is still loading its 100 s
+    # world entry, and this is the work that was eating those ticks.
+    #
+    # 100 is the mod's default and measured ~3.0 ms per unit here; 30 is the
+    # same total work in slices ~3x smaller, so construction simply needs more
+    # rounds. Nothing about the world changes - no fewer outposts, no smaller
+    # sites. `ALife.Perf_Mode` (Lighter/Performance) is the mod's own switch for
+    # a slower PC and would go further by capping outpost sites at 6/4 and
+    # lengthening the roll interval, but it also cuts content, so it is left off
+    # until a smaller build slice proves not to be enough.
+    "ALife.Outposts_BuildBudget" = 30;
   };
 }
