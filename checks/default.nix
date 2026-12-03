@@ -1541,8 +1541,10 @@ in
 
   # ── PZAreaTasksContainerRouting: container destinations follow presets ──────
   # The routing rule is pure, so the unit test below covers the acceptance
-  # semantics against Manage Containers' own test; the grep assertions pin the
-  # one seam the hook wraps and the fail-closed guards around it.
+  # semantics against Manage Containers' own test, including the keyed
+  # Include/Exclude sets the Build 42 advanced view writes and the array form
+  # presets use. The grep assertions pin the wrap seams, the read-only config
+  # read, and the fail-closed guards around them.
   area-tasks-container-routing =
     pkgs.runCommand "pz-area-tasks-container-routing-check"
       {
@@ -1575,9 +1577,12 @@ in
         grep -q 'destinations.canFit = wrappedCanFit' "$hooks" || fail "canFit is not wrapped"
         grep -q 'task.collectTargets = wrapCollect' "$hooks" || fail "ground collectTargets is not wrapped"
         grep -q "API_VERSION ~= 1" "$hooks" || fail "the API version is not checked"
-        grep -q 'getContainerData' "$hooks" || fail "Manage Containers' config is never read"
+        grep -q 'containersFilters' "$hooks" || fail "Manage Containers' categories are never read"
+        grep -q 'exclusiveSelection' "$hooks" || fail "the advanced include/exclude lists are never read"
         grep -q 'MCContainerDataKey' "$hooks" || fail "the shared modData key is not used"
         grep -q 'getStoredUUID' "$hooks" || fail "legacy per-player configs are not consulted"
+        ! grep -q 'getContainerData' "$hooks" \
+          || fail "the adapter must not call the default-writing config reader"
         grep -q 'HaloTextHelper' "$hooks" || fail "the clean-failure notice is missing"
         grep -q 'Events.OnGameStart' "$hooks" || fail "no reinstall on game start"
         ! grep -q 'ISInventoryTransferAction' "$hooks" \
@@ -1605,20 +1610,44 @@ in
         assert(R.accepts(rule, "Food", "Base.Beans"), "a listed category was rejected")
         assert(not R.accepts(rule, "Weapon", "Base.Axe"), "an unlisted category was accepted")
 
-        -- Per-type exclude wins over the category, matching Manage Containers.
-        local ex = { [1] = { Include = { }, Exclude = { "Base.Beans" } } }
+        -- Build 42's advanced view stores Include/Exclude as keyed sets:
+        -- { ["Base.Bandage"] = true }.  Treating those as arrays was the bug:
+        -- the include-only container read as unconfigured and accepted all.
+        local advanced = { [1] = { Include = { ["Base.Bandage"] = true }, Exclude = { } } }
+        local advRule = R.rule({ [1] = { } }, advanced, 1)
+        assert(advRule ~= nil, "an advanced-view keyed include was treated as unconfigured")
+        assert(R.accepts(advRule, "Medical", "Base.Bandage"), "a keyed include was rejected")
+        assert(not R.accepts(advRule, "ToolC", "Base.Axe"), "a keyed-include rule accepted another type")
+        assert(R.acceptsAny({ advRule }, "Medical", "Base.Bandage"), "a keyed include was filtered out of a set")
+
+        -- A preset / older config stores the same lists as arrays; both shapes
+        -- must compile to the same rule.
+        local legacyArray = { [1] = { Include = { "Base.Axe" }, Exclude = { } } }
+        local arrayRule = R.rule({ [1] = { } }, legacyArray, 1)
+        assert(arrayRule ~= nil, "an array include-only rule was not built")
+        assert(R.accepts(arrayRule, "Weapon", "Base.Axe"), "an array include was rejected")
+        assert(not R.accepts(arrayRule, "Weapon", "Base.Hammer"), "an array include accepted another type")
+
+        -- Per-type exclude wins over the category, matching Manage Containers,
+        -- and is stored keyed in Build 42.
+        local ex = { [1] = { Include = { }, Exclude = { ["Base.Beans"] = true } } }
         local exRule = R.rule(cats, ex, 1)
-        assert(not R.accepts(exRule, "Food", "Base.Beans"), "an excluded type was accepted")
+        assert(not R.accepts(exRule, "Food", "Base.Beans"), "a keyed exclude was ignored")
         assert(R.accepts(exRule, "Food", "Base.Soup"), "the category stopped working")
 
         -- Explicit include works without any category.
-        local inc = { [1] = { Include = { "Base.Axe" }, Exclude = { } } }
+        local inc = { [1] = { Include = { ["Base.Axe"] = true }, Exclude = { } } }
         local incRule = R.rule({ [1] = { } }, inc, 1)
         assert(incRule ~= nil, "an include-only rule was not built")
         assert(R.accepts(incRule, "Weapon", "Base.Axe"), "an included type was rejected")
         assert(R.accepts(incRule, nil, "Base.Axe"), "include must not need a category")
         assert(not R.accepts(incRule, "Weapon", "Base.Hammer"), "an unlisted type was accepted")
         assert(not R.accepts(incRule, nil, nil), "a typeless item matched an include-only rule")
+
+        -- A category list saved as a keyed set (future/odd config) names the
+        -- same categories as the array the editor writes today.
+        local catSet = R.rule({ [1] = { Food = true } }, sel, 1)
+        assert(R.accepts(catSet, "Food", "Base.Beans"), "a keyed category list was ignored")
 
         -- Display and base categories both count. Better Sort rewrites the
         -- display category of clothing to ClothBody while the ItemType category
@@ -1692,29 +1721,43 @@ in
         local foodConfig = { containersFilters = { [1] = { "Food" } },
           exclusiveSelection = { [1] = { Include = { }, Exclude = { } } } }
         local foodCrate = newContainer(foodConfig)
+        -- Advanced view: no category selected, only exact item types.  Build 42
+        -- stores them as keyed sets; this is the case that used to read as
+        -- "unconfigured" and accept everything.
+        local medicalConfig = { containersFilters = { [1] = { } },
+          exclusiveSelection = { [1] = { Include = { ["Base.Bandage"] = true }, Exclude = { } } } }
+        local medicalCrate = newContainer(medicalConfig)
         local openCrate = newContainer(nil)
         ISConfigureContainerWindow = {
-          getContainerData = function(parent, slot)
-            local data = parent:getModData()[MCContainerDataKey] or { }
-            data.containersFilters = data.containersFilters or { }
-            data.exclusiveSelection = data.exclusiveSelection or { }
-            data.containersFilters[slot] = data.containersFilters[slot] or { }
-            data.exclusiveSelection[slot] = data.exclusiveSelection[slot] or { Include = { }, Exclude = { } }
-            return data
+          getContainerData = function()
+            error("the adapter must not call the default-writing reader")
           end,
           getStoredUUID = function() return "" end,
         }
 
-        local tasks = { {
-          id = "moveItems.ground.container", sourceMode = "ground", toMode = "container",
-          destinationMode = "storage", destinationContainer = foodCrate,
-          collectTargets = function()
-            return { { x = 0, y = 0, z = 0, total = 2, remaining = 2,
-              sources = { { next = 1, items = {
-                { item = item("Beans", "Base.Beans", "ClothBody", "Food") },
-                { item = item("Axe", "Base.Axe", "ToolC") } } } } } }
-          end,
-        } }
+        local tasks = {
+          {
+            id = "moveItems.ground.container", sourceMode = "ground", toMode = "container",
+            destinationMode = "storage", destinationContainer = foodCrate,
+            collectTargets = function()
+              return { { x = 0, y = 0, z = 0, total = 2, remaining = 2,
+                sources = { { next = 1, items = {
+                  { item = item("Beans", "Base.Beans", "ClothBody", "Food") },
+                  { item = item("Axe", "Base.Axe", "ToolC") } } } } } }
+            end,
+          },
+          {
+            id = "moveItems.ground.container.medical", sourceMode = "ground",
+            toMode = "container", destinationMode = "storage",
+            destinationContainer = medicalCrate,
+            collectTargets = function()
+              return { { x = 0, y = 0, z = 0, total = 2, remaining = 2,
+                sources = { { next = 1, items = {
+                  { item = item("Bandage", "Base.Bandage", "Medical") },
+                  { item = item("Axe", "Base.Axe", "ToolC") } } } } } }
+            end,
+          },
+        }
         AreaTasks = {
           API_VERSION = 1,
           VehicleStorage = {
@@ -1762,6 +1805,32 @@ in
         foodConfig.containersFilters[1] = { "Food", "ToolC" }
         eq(AreaTasks.VehicleStorage.reserve(player, { foodCrate },
           item("Axe", "Base.Axe", "ToolC"), { }), foodCrate, "cache did not notice the rewrite")
+
+        -- Advanced view, include-only: the exact item type is accepted, and
+        -- every other type is rejected even though no category is selected.
+        local bandage = item("Bandage", "Base.Bandage", "Medical")
+        local axe = item("Axe", "Base.Axe", "ToolC")
+        eq(AreaTasks.GroundItemDestinations.canFit(player, medicalCrate, bandage, 0),
+          true, "advanced include canFit")
+        eq(AreaTasks.GroundItemDestinations.canFit(player, medicalCrate, axe, 0),
+          false, "advanced include let another type through")
+        eq(AreaTasks.VehicleStorage.reserve(player, { medicalCrate }, bandage, { }),
+          medicalCrate, "advanced include reserve")
+        eq(AreaTasks.VehicleStorage.reserve(player, { medicalCrate }, axe, { }),
+          nil, "advanced include reserve let another type through")
+
+        local medicalTarget = tasks[2].collectTargets(player, { }, nil, tasks[2])[1]
+        eq(medicalTarget.total, 1, "advanced ground total")
+        eq(medicalTarget.sources[1].items[1].item:getFullType(), "Base.Bandage",
+          "advanced ground kept the wrong item")
+
+        -- The advanced slot table is replaced on save; the cached rule must
+        -- follow the new include set, not keep the old one.
+        medicalConfig.exclusiveSelection[1] = { Include = { ["Base.Axe"] = true }, Exclude = { } }
+        eq(AreaTasks.VehicleStorage.reserve(player, { medicalCrate }, axe, { }),
+          medicalCrate, "cache did not notice the advanced rewrite")
+        eq(AreaTasks.VehicleStorage.reserve(player, { medicalCrate }, bandage, { }),
+          nil, "the old advanced rule survived the rewrite")
 
         print("hooks ok")
         LUA
@@ -2322,6 +2391,13 @@ in
         grep -q 'Events.OnServerStarted.Add(audit)' "$audit" \
           || fail "audit is not registered on OnServerStarted (dead on a dedicated server)"
         grep -q 'Events.OnGameStart.Add(audit)' "$audit" || fail "audit is not registered"
+        # A client profile can drift past the pack; the prompt must name it.
+        grep -q 'outside the pack' "$client/prompt.lua" \
+          || fail "the prompt cannot see mods active outside the pack"
+        grep -q 'state.diff(PZPackWeb.mods' "$client/prompt.lua" \
+          || fail "the prompt does not reuse the shared diff for extras"
+        grep -q 'state.signature(missing, refused, inactive, extra)' "$client/prompt.lua" \
+          || fail "the prompt signature ignores extras"
 
         # A real Lua parser, not an eyeball.
         lua -e "assert(loadfile('$manifest')); assert(loadfile('$audit'));" \
@@ -2385,6 +2461,19 @@ in
         ' ) > audit-blocked.log 2>&1 || { cat audit-blocked.log; fail "the audit raised a Lua error on a refused mod"; }
         grep -q '1 pack mod(s) blocked by their own mod.info: Beta (its mod.info excludes game 42.22.2)' audit-blocked.log \
           || { cat audit-blocked.log; fail "the audit did not explain a refused mod"; }
+
+        # The shared signature counts the fourth bucket, and diff really reports
+        # an active mod the manifest does not declare.
+        ( cd "$item/Contents/mods/PZPackWebTest/42/media/lua" && lua -e '
+          package.path = "shared/?.lua;" .. package.path
+          dofile("shared/PZPackWeb/state.lua")
+          local s = PZPackWeb.state
+          assert(s.signature({}, {}, {}, {}) == "0:0:0:0", "the signature is not four fields")
+          assert(s.signature({ "a" }, {}, {}, { "b", "c" }) == "1:0:0:2",
+            "the signature does not count extras")
+          local _, extra = s.diff({ Alpha = true }, { Alpha = true, Zeta = true }, "PZPackWebTest")
+          assert(#extra == 1 and extra[1] == "Zeta", "diff does not report an extra mod")
+        ' ) || fail "state.signature/diff failed the extras unit test"
 
         # ── Workshop links: resolved from an installed tree, never invented ──
         ws="$TMPDIR/ws"
@@ -2580,7 +2669,7 @@ in
           assert(s.status("Broken") == "refused", "status: Broken")
           assert(s.status("Alpha") == "ok", "status: Alpha")
           assert(s.reason("Broken"):find("Absent", 1, true), "reason does not name the missing require")
-          assert(s.signature(missing, refused, inactive) == "1:1:1", "signature is not stable")
+          assert(s.signature(missing, refused, inactive) == "1:1:1:0", "signature is not stable")
           local diffMissing, extra = s.diff(manifest, active, "Self")
           assert(#diffMissing == 3, "diff: Beta, Gamma and Broken are not active")
           assert(#extra == 0, "diff: nothing is outside the pack")
@@ -2689,7 +2778,7 @@ in
         })
         assert(activated["Beta"] == true, "onEnable did not activate the installed mod")
         assert(save_calls == 1, "onEnable did not save mods.txt")
-        assert(saved["pzpackweb_test.cfg"] == "0:0:0", "onEnable did not record the dismissal")
+        assert(saved["pzpackweb_test.cfg"] == "0:0:0:0", "onEnable did not record the dismissal")
 
         -- A complete pack shows nothing.
         shown = 0

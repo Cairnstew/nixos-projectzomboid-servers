@@ -708,10 +708,13 @@ function state.classify(manifest, active, selfId)
     return missing, refused, inactive
 end
 
--- Changes when the incomplete set changes, so the prompt nags once per distinct
--- problem instead of on every launch.
-function state.signature(missing, refused, inactive)
-    return string.format("%d:%d:%d", #(missing or {}), #(refused or {}), #(inactive or {}))
+-- Changes when the reported set changes, so the prompt nags once per distinct
+-- problem instead of on every launch. `extra` is active-but-undeclared: not
+-- "incomplete", but a profile that drifted past the pack is a desync risk and
+-- belongs in the same acknowledgement.
+function state.signature(missing, refused, inactive, extra)
+    return string.format("%d:%d:%d:%d",
+        #(missing or {}), #(refused or {}), #(inactive or {}), #(extra or {}))
 end
 """
 
@@ -846,13 +849,14 @@ end
 PZPackWeb.prompt = ISPanel:derive("PZPackWebPrompt")
 local Prompt = PZPackWeb.prompt
 
-function Prompt:new(x, y, width, height, missing, refused, inactive, links)
+function Prompt:new(x, y, width, height, missing, refused, inactive, extra, links)
     local o = ISPanel:new(x, y, width, height)
     setmetatable(o, self)
     self.__index = self
     o.missing = missing
     o.refused = refused
     o.inactive = inactive
+    o.extra = extra
     o.links = links
     o.backgroundColor = { r = 0.05, g = 0.05, b = 0.05, a = 0.94 }
     o.borderColor = { r = 0.4, g = 0.4, b = 0.4, a = 1 }
@@ -862,6 +866,9 @@ end
 -- One row per problem, and the row must say which problem it is: "not enabled"
 -- on a mod the profile already enables is what made this panel lie.
 local function row_text(id, status, reason, linked)
+    if status == "extra" then
+        return id .. "   [outside the pack]"
+    end
     if status == "inactive" then
         return id .. "   [installed, not enabled]"
     end
@@ -896,6 +903,11 @@ function Prompt:createChildren()
     for _, id in ipairs(self.inactive) do
         self.list:addItem(row_text(id, "inactive", nil, self.links[id] ~= nil),
             { id = id, status = "inactive" })
+    end
+    -- Informational only: there is no Enable for a mod the pack does not declare.
+    for _, id in ipairs(self.extra) do
+        self.list:addItem(row_text(id, "extra", nil, self.links[id] ~= nil),
+            { id = id, status = "extra" })
     end
     if #self.list.items > 0 then
         self.list.selected = 1
@@ -934,9 +946,10 @@ function Prompt:prerender()
     ISPanel.prerender(self)
     self:drawTextCentre("PZ Pack Web - " .. (PZPackWeb.pack or "pack"),
         self.width / 2, 12, 1, 1, 1, 1, UIFont.Large)
-    local line = string.format("%d of %d pack mods incomplete: %d not installed, %d blocked, %d not enabled",
+    local line = string.format(
+        "%d of %d pack mods incomplete: %d not installed, %d blocked, %d not enabled; %d outside the pack",
         #self.missing + #self.refused + #self.inactive, PZPackWeb.count or 0,
-        #self.missing, #self.refused, #self.inactive)
+        #self.missing, #self.refused, #self.inactive, #self.extra)
     self:drawTextCentre(line, self.width / 2, 34, 0.85, 0.85, 0.85, 1, UIFont.Small)
     if self.notice then
         self:drawTextCentre(self.notice, self.width / 2, self.height - 68, 0.6, 0.9, 0.6, 1, UIFont.Small)
@@ -967,7 +980,7 @@ end
 
 function Prompt:onEnable()
     local count, java = enable_installed(self.inactive)
-    write_signature(state.signature(self.missing, self.refused, {}))
+    write_signature(state.signature(self.missing, self.refused, {}, self.extra))
     self:setVisible(false)
     self:removeFromUIManager()
     print(string.format(
@@ -1010,12 +1023,15 @@ function Prompt:onCopy()
     for _, id in ipairs(self.refused) do
         lines[#lines + 1] = string.format("%s (blocked: %s)", id, tostring(state.reason(id)))
     end
+    for _, id in ipairs(self.extra) do
+        lines[#lines + 1] = id .. " (outside the pack)"
+    end
     Clipboard.setClipboard(table.concat(lines, "\n"))
     self.notice = "Copied " .. (#self.missing + #self.refused) .. " mod(s) to the clipboard"
 end
 
 function Prompt:onClose()
-    write_signature(state.signature(self.missing, self.refused, self.inactive))
+    write_signature(state.signature(self.missing, self.refused, self.inactive, self.extra))
     self:setVisible(false)
     self:removeFromUIManager()
 end
@@ -1035,20 +1051,28 @@ local function check()
     end
     local active = state.toSet(getActivatedMods and getActivatedMods() or nil)
     local missing, refused, inactive = state.classify(PZPackWeb.mods, active, PZPackWeb.id)
-    local sig = state.signature(missing, refused, inactive)
+    -- The reverse direction: active mods the pack does not declare. A client can
+    -- run more than the server (a stale profile after a catalogue change) and
+    -- nothing else would name it.
+    local _, extra = state.diff(PZPackWeb.mods, active, PZPackWeb.id)
+    local sig = state.signature(missing, refused, inactive, extra)
     if sig ~= logged_signature then
         print(string.format(
-            "[PZPackWeb] %s: client %d not installed, %d blocked by their own mod.info, %d not enabled",
-            PZPackWeb.pack or "pack", #missing, #refused, #inactive
+            "[PZPackWeb] %s: client %d not installed, %d blocked by their own mod.info, %d not enabled, %d outside the pack",
+            PZPackWeb.pack or "pack", #missing, #refused, #inactive, #extra
         ))
         -- The reason line is the answer to "it says this again after I enabled
         -- it": a blocked mod is dropped by the engine, not by the profile.
         for _, id in ipairs(refused) do
             print(string.format("[PZPackWeb] blocked %s: %s", id, state.reason(id)))
         end
+        if #extra > 0 then
+            print(string.format("[PZPackWeb] %s: %d active mod(s) outside the pack: %s",
+                PZPackWeb.pack or "pack", #extra, table.concat(extra, "; ")))
+        end
         logged_signature = sig
     end
-    if #missing == 0 and #refused == 0 and #inactive == 0 then
+    if #missing == 0 and #refused == 0 and #inactive == 0 and #extra == 0 then
         return
     end
     -- Once per distinct problem per session, and once per dismissal across
@@ -1060,7 +1084,7 @@ local function check()
     local h = math.min(620, getCore():getScreenHeight() - 80)
     local panel = Prompt:new((getCore():getScreenWidth() - w) / 2,
         (getCore():getScreenHeight() - h) / 2, w, h,
-        missing, refused, inactive, PZPackWeb.workshop or {})
+        missing, refused, inactive, extra, PZPackWeb.workshop or {})
     panel:initialise()
     panel:addToUIManager()
     panel:bringToTop()
@@ -1159,7 +1183,7 @@ end)
 -- ("connection-lost", "Disconnected", "ClientVersionMismatch").
 Events.OnConnectionStateChanged.Add(function(state, message)
     print(string.format("%s connection %s: %s (%s)", LOG,
-        tostring(state), tostring(message), summary()))
+        tostring(state), tostring(message or ""), summary()))
     if state == "Connected" then
         phase = "connected"
     elseif state == "Disconnected" or state == "Failed" then

@@ -6,7 +6,33 @@ All notable changes to this project. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The connector reports mods active on the client but missing from the pack.**
+  A client profile drifts past the catalogue when a mod is removed there but
+  stays enabled locally — the 2026-11-30 `viewpoint` profile still ran
+  `KnoxNetworkProgression`, `ReplaceDirtyBandages`, `DismantleAllElectronics`
+  and `DWTB_AutoRead` against a 494-mod pack. The server audit already named
+  such extras; the client prompt only walked manifest→active, so a player saw
+  "0 not installed, 0 blocked, 0 not enabled" and never learned the client was
+  running more than the server. `check()` now also calls `state.diff`, logs
+  `[PZPackWeb] <pack>: N active mod(s) outside the pack: ...`, lists them in the
+  panel as `[outside the pack]` with no Enable action, and folds the count into
+  the dismissal signature so the notice returns when the drifted set changes.
+
 ### Fixed
+
+- **Area Tasks honours Manage Containers' advanced view.** Manage Containers
+  1.34 stores the advanced `Include`/`Exclude` item lists as keyed sets
+  (`{ ["Base.Bandage"] = true }`), but `PZAreaTasksContainerRouting` iterated
+  them as arrays. The lists were therefore ignored: a container configured only
+  with advanced includes read as "unconfigured" and accepted every item, and an
+  advanced exclusion never fired when its category was also listed. The rule
+  compiler now normalises both the keyed sets the Build 42 editor writes and the
+  array form used by presets and older configs. The adapter also reads the
+  shared modData entry directly instead of the default-writing config reader, so
+  inspecting a container can no longer make Manage Containers treat a
+  never-configured slot as configured.
 
 - **The connector logs a connection state change, so a hard link loss is
   visible.** `diagnostics.lua` printed its summary from `Events.OnDisconnect`,

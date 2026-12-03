@@ -69,6 +69,19 @@ The prompt used to have two buckets, and that was wrong for the middle one:
 | blocked | installed, but `Mod:isAvailable()` is false: a `versionMin=`/`versionMax=` that excludes this game, or a `require=` naming a mod that is not there | the mod author has to fix its `mod.info` |
 | not enabled | installed and available, but absent from the active list | the Enable button (`setModActive` + `saveModsFile`) |
 
+All three are *manifest → active*: pack mods this machine does not load. The
+reverse is reported too, because a client profile can drift past the pack (a mod
+removed from the catalogue stays enabled until someone turns it off):
+
+| Status | Meaning | Fix |
+| --- | --- | --- |
+| outside the pack | active, but the pack does not declare it | disable it, or add it to the catalogue |
+
+That is at worst a desync — a gameplay mod the server does not run applies only
+on the client. The panel lists it with no Enable action (there is nothing to
+enable) and the log names the set once per distinct change. It is part of the
+dismissal signature, so the panel reappears when the drifted set changes.
+
 `isAvailable()` and `getModInfoByID` are the game's own lookups — the same pair
 `MainScreen.getMissingMods` uses — so the panel cannot disagree with the Mods
 screen. The block reason is read from the mod's own `mod.info` (`getRequire()`),
@@ -90,7 +103,7 @@ When the pack is not complete, each side then says which kind of problem it is,
 so "still says not enabled after I enabled it" is answerable from the log:
 
 ```
-client: [PZPackWeb] viewpoint: client 0 not installed, 2 blocked by their own mod.info, 0 not enabled
+client: [PZPackWeb] viewpoint: client 0 not installed, 2 blocked by their own mod.info, 0 not enabled, 4 outside the pack
 client: [PZPackWeb] blocked ViewpointBloodFXAddon: its mod.info excludes game 42.22.2
 client: [PZPackWeb] blocked WaterPipesNoCollision: needs "Waterpipes" but only "waterpipes" is installed
 server: [PZPackWeb] viewpoint: 2 pack mod(s) blocked by their own mod.info: ...

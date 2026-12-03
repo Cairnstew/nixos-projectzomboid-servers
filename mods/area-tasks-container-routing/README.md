@@ -13,6 +13,12 @@ or container holds; Manage Containers says what each container is *for*
 a whole mixed pile and fills the pantry with axes, or picks up items the target
 container will never accept and carries them around for nothing.
 
+Both editor views are honoured: the **simple** view's category list and the
+**advanced** view's per-item `Include` / `Exclude` lists. A container configured
+with only advanced includes (no category) is a real rule, not "unconfigured";
+an item type excluded in the advanced view is rejected even when its category is
+listed.
+
 ## What it changes
 
 | Route | Effect |
@@ -95,11 +101,20 @@ Containers' own acceptance test:
 (category listed AND type not excluded) OR type explicitly included
 ```
 
-It reads the config through `ISConfigureContainerWindow.getContainerData` and
-the shared `MCContainerDataKey` modData entry. A container with an empty rule
-(renamed but never given filters), or one whose parent exposes no container
-index, accepts everything. Legacy per-player configs are read read-only
-(`getStoredUUID(..., false)`), never created.
+Build 42's editor stores the advanced lists as **keyed sets**
+(`Include = { ["Base.Bandage"] = true }`), while the preset file and older
+configs use arrays (`Include = { "Base.Bandage" }`). `Routing` normalises both;
+treating the keyed form as an array was the bug that made an advanced-only
+container look unconfigured and accept everything.
+
+It reads the shared `MCContainerDataKey` modData entry directly, with the legacy
+per-player `MCContainerDataPrefix .. uuid` entry as a read-only fallback
+(`getStoredUUID(..., false)`), never created. It deliberately does **not** call
+`ISConfigureContainerWindow.getContainerData`: that reader fills missing keys
+with defaults, which would make Manage Containers treat a container the player
+never configured as configured. A container with an empty rule (renamed but
+never given filters), or one whose parent exposes no container index, accepts
+everything.
 
 The rule cache is invalidated by the slot's own sub-table identity: Manage
 Containers replaces `containersFilters[slot]` / `exclusiveSelection[slot]` on
@@ -116,9 +131,10 @@ compiled container rule prints once per config revision; and each job logs what
 the presets did:
 
 ```
-[PZAreaTasksContainerRouting] Manage Containers: detected, shared key 'manageContainerData'
+[PZAreaTasksContainerRouting] Manage Containers: detected, shared key 'manageContainerData' (categories + advanced include/exclude, read-only)
 [PZAreaTasksContainerRouting] installed: reserve+canFit; collectTargets wrapped on 25 route(s)
 [PZAreaTasksContainerRouting] crate#2 slot 2: categories=[Food,Medical] include=0 exclude=0
+[PZAreaTasksContainerRouting] crate#3 slot 3: categories=[] include=2 exclude=0
 [PZAreaTasksContainerRouting] moveItems.ground.container: 3 destination container(s), filtered: crate#2, fridge#1
 [PZAreaTasksContainerRouting] moveItems.ground.container: left Base.Axe (ToolC/Weapon) in place; no destination preset accepts it
 [PZAreaTasksContainerRouting] moveItems.ground.container: 12 of 40 source item(s) not accepted by the destination presets
@@ -132,8 +148,9 @@ one line per type, not one per item.
 
 - No `AreaTasks`, no API version 1, or no `VehicleStorage.reserve` /
   `GroundItemDestinations.canFit`: the adapter logs why and installs nothing.
-- No `manageContainers` (or its config reader changed shape): every container
-  reads as unconfigured, i.e. upstream behaviour; the installation line says so.
+- No `manageContainers` (or its shared `MCContainerDataKey` changed shape): every
+  container reads as unconfigured, i.e. upstream behaviour; the installation
+  line says so.
 - The destination no longer resolves when an item is chosen (a vehicle door was
   closed, a container unloaded): the item is left where it is rather than
   dropped somewhere arbitrary.

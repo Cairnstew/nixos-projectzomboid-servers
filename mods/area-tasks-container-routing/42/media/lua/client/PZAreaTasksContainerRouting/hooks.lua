@@ -2,6 +2,10 @@
 --
 -- Makes Area Tasks follow Manage Containers presets, for every destination that
 -- has a filter: a container area, a vehicle (area), and a single container too.
+-- Both the simple view (display categories in `containersFilters`) and the
+-- advanced view (per-item `Include`/`Exclude` sets in `exclusiveSelection`) are
+-- honoured; the rule compiler accepts the keyed sets Build 42 writes as well as
+-- the array form used by presets and older configs.
 --
 -- Why wrapping three functions is enough:
 --   * `collectTargets` for a GROUND source builds the per-square item records
@@ -56,14 +60,15 @@ local function logEvery(key, message, interval)
     log(message)
 end
 
--- Manage Containers exposes the config reader and the shared modData key. If
--- either is absent the mod is not installed (or changed shape), and every
--- container is unconfigured.
+-- Manage Containers exposes the shared modData key. If it is absent the mod is
+-- not installed (or changed shape), and every container is unconfigured. The
+-- adapter reads the modData table directly instead of the window's config
+-- reader: that reader fills missing keys with defaults, so calling it for a
+-- container the player never configured would make Manage Containers treat it
+-- as configured. A routing check must never mutate the save.
 local function manageContainers()
-    if type(ISConfigureContainerWindow) ~= "table" then return nil end
-    if type(ISConfigureContainerWindow.getContainerData) ~= "function" then return nil end
     if type(MCContainerDataKey) ~= "string" or MCContainerDataKey == "" then return nil end
-    return ISConfigureContainerWindow
+    return true
 end
 
 -- Legacy configs were stored per player UUID; newer Manage Containers writes
@@ -72,8 +77,9 @@ end
 local legacyUUIDs = setmetatable({ }, { __mode = "k" })
 
 local function legacyUUID(playerObj)
-    local window = manageContainers()
+    local window = type(ISConfigureContainerWindow) == "table" and ISConfigureContainerWindow or nil
     if not window or type(window.getStoredUUID) ~= "function" then return nil end
+    if not playerObj then return nil end
     local cached = legacyUUIDs[playerObj]
     if cached ~= nil then return cached or nil end
     local ok, uuid = pcall(function()
@@ -96,13 +102,13 @@ local function storedConfig(parent, playerObj)
     return nil
 end
 
--- Rule cache. `getContainerData` fills missing keys with defaults, so it must
--- not be called per item, and it must not be called for a slot that was never
--- configured (that writes defaults into modData and makes Manage Containers
--- treat the container as configured). The cache is keyed by the config table
--- and invalidated by the slot's own sub-table identity: Manage Containers
--- replaces `containersFilters[slot]` / `exclusiveSelection[slot]` on save, while
--- the parent table stays the same object.
+-- Rule cache, keyed by player first because a legacy per-player config is not
+-- shared with another player standing at the same object. Inside a player it is
+-- keyed by the parent object and invalidated by the slot's own sub-table
+-- identity: Manage Containers replaces `containersFilters[slot]` /
+-- `exclusiveSelection[slot]` on save, while the parent table stays the same
+-- object, and the deep copy it writes is a new table. The rule is compiled from
+-- the raw modData slot, so no read here writes defaults back into the save.
 local cache = setmetatable({ }, { __mode = "k" })
 
 local function containerLabel(container)
@@ -117,8 +123,7 @@ local function containerLabel(container)
 end
 
 local function ruleFor(container, playerObj)
-    local window = manageContainers()
-    if not window then return nil end
+    if not manageContainers() then return nil end
     local parent = container and container:getParent()
     if not parent then return nil end
     local okIndex, index = pcall(parent.getContainerIndex, parent, container)
@@ -129,31 +134,28 @@ local function ruleFor(container, playerObj)
     if not config then return nil end
     local filters = config.containersFilters
     local selection = config.exclusiveSelection
-    local filterSlot = filters and filters[slot]
-    local selectionSlot = selection and selection[slot]
+    local filterSlot = type(filters) == "table" and filters[slot] or nil
+    local selectionSlot = type(selection) == "table" and selection[slot] or nil
     if filterSlot == nil and selectionSlot == nil then return nil end
 
-    local entry = cache[parent]
+    local playerKey = playerObj or false
+    local byPlayer = cache[playerKey]
+    if not byPlayer then
+        byPlayer = { }
+        cache[playerKey] = byPlayer
+    end
+    local entry = byPlayer[parent]
     if not entry or entry.config ~= config then
         entry = { config = config, slots = { } }
-        cache[parent] = entry
+        byPlayer[parent] = entry
     end
     local cached = entry.slots[slot]
     if cached and cached.filters == filterSlot and cached.selection == selectionSlot then
         return cached.rule
     end
 
-    local okData, data = pcall(window.getContainerData, parent, slot, legacyUUID(playerObj))
-    local rule, compiledFilters, compiledSelection
-    if okData and type(data) == "table" then
-        compiledFilters = data.containersFilters and data.containersFilters[slot]
-        compiledSelection = data.exclusiveSelection and data.exclusiveSelection[slot]
-        rule = Routing.rule(data.containersFilters, data.exclusiveSelection, slot)
-    else
-        logEvery("config-error-" .. tostring(slot),
-            "could not read Manage Containers data for slot " .. slot .. ": " .. tostring(data))
-    end
-    entry.slots[slot] = { filters = compiledFilters, selection = compiledSelection, rule = rule }
+    local rule = Routing.rule(filters, selection, slot)
+    entry.slots[slot] = { filters = filterSlot, selection = selectionSlot, rule = rule }
 
     log(string.format("%s slot %d: %s", containerLabel(container), slot,
         rule and Routing.describe(rule) or "no preset, accepts everything"))
@@ -166,12 +168,17 @@ end
 -- configured with the vanilla "Clothing" keeps accepting Better Sort clothing.
 local function itemFields(item)
     local categories = { }
+    if not item then return categories, nil end
     local okDisplay, display = pcall(function() return item:getDisplayCategory() end)
-    if okDisplay and display then categories[#categories + 1] = display end
+    if okDisplay and type(display) == "string" and display ~= "" then
+        categories[#categories + 1] = display
+    end
     local okBase, base = pcall(function() return item:getCategory() end)
-    if okBase and base and base ~= display then categories[#categories + 1] = base end
+    if okBase and type(base) == "string" and base ~= "" and base ~= display then
+        categories[#categories + 1] = base
+    end
     local okType, fullType = pcall(function() return item:getFullType() end)
-    return categories, okType and fullType or nil
+    return categories, okType and type(fullType) == "string" and fullType ~= "" and fullType or nil
 end
 
 local function categoriesLabel(categories)
@@ -186,7 +193,8 @@ end
 local function destinationContainers(task, playerObj)
     if type(task) ~= "table" then return nil end
     local Sources = AreaTasks and AreaTasks.ItemSources
-    if type(Sources) ~= "table" or type(Sources.containers) ~= "function" then return nil end
+    if type(Sources) ~= "table" or type(Sources.containers) ~= "function" or
+            type(Sources.endpoints) ~= "function" then return nil end
 
     local result = { }
     if task.areaDestination then
@@ -432,10 +440,10 @@ function Hooks.install()
         end
     end
 
-    local window = manageContainers()
-    log(string.format("Manage Containers: %s", window
-        and ("detected, shared key '" .. MCContainerDataKey .. "'")
-        or "not installed or its config reader changed; containers read as unfiltered"))
+    log(string.format("Manage Containers: %s", manageContainers()
+        and ("detected, shared key '" .. MCContainerDataKey ..
+            "' (categories + advanced include/exclude, read-only)")
+        or "not installed or its config key changed; containers read as unfiltered"))
     log(string.format("installed: %s; collectTargets wrapped on %d route(s)",
         #installed > 0 and table.concat(installed, "+") or "already installed", collected))
     Hooks.installed = true
